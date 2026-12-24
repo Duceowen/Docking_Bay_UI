@@ -5,7 +5,7 @@ Docking Bay UI is an EDMC plugin. It rearranges the blocks in EDMC's main window
 
 ## Download
 
-**[Download Docking Bay UI 1.4.2](https://github.com/Duceowen/Docking_Bay_UI/releases/download/1.4.2/Docking_Bay_UI.zip)** (zip) - [all releases](https://github.com/Duceowen/Docking_Bay_UI/releases)
+**[Download Docking Bay UI 1.4.4](https://github.com/Duceowen/Docking_Bay_UI/releases/download/1.4.4/Docking_Bay_UI.zip)** (zip) - [all releases](https://github.com/Duceowen/Docking_Bay_UI/releases)
 
 1. Download the zip and unzip it
 2. Copy the `Docking_Bay_UI` folder into your EDMC `plugins` directory:
@@ -27,6 +27,8 @@ In edit mode only, every block gets a contrasting title bar with a drag grip and
 Drag a block by its **title bar** and drop it onto another block. The block you drag takes that block's spot, and the block below it is pushed down one, so the rest of the order shifts down to make room. A drop that lands on the same block, or on empty space, leaves the order alone. As you drag, a highlight shows the block the drop will land on.
 
 Until you drag for the first time, short single-line blocks (for example a one-line status add-on) sink to the bottom of the list in alphabetical order. Once you drag a block, your order wins and that automatic sorting stops. **Reset** and **Reset to Default** bring the automatic sorting back.
+
+A newly installed plugin appears below your other plugins, above the Update and Status rows.
 
 The layout is saved the moment you drop, and **Finished editing** saves it again.
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import tkinter as tk
 
 try:
@@ -149,6 +150,7 @@ class LayoutEngine:
         self._log = plugin_logger()
         self._visibility_listener = None
         self._suit_row = None
+        self._core_rows = {}
         self._drag = None
         self._ghost = None
         self._drop_target = None
@@ -241,30 +243,63 @@ class LayoutEngine:
                 pass
 
     def _schedule_start(self):
-        """Scan and lay out once the main loop is running and all frames exist."""
+        """Lay out before EDMC shows its window, so the stock layout never flashes.
+
+        EDMC builds every row, hides the window, and then shows it by calling
+        root.deiconify(). The layout runs right before that call. Until then the
+        window stays hidden, because another plugin that flushes Tk while EDMC is
+        still building would otherwise put the half-built window on screen.
+        The timer finishes the job once EDMC has filled in its text, and is the
+        fallback if EDMC never made that call.
+        """
         if self._started:
             return
         root = self.root
         if not self._alive(root):
             return
         try:
-            root.after(400, self.start)
+            root.after(400, self._finish_start)
+            root.deiconify = self._first_show
+            root.withdraw()
         except tk.TclError:
             pass
+
+    def _first_show(self):
+        """Stands in for root.deiconify() once: lay out, then show the window."""
+        root = self.root
+        root.__dict__.pop("deiconify", None)
+        try:
+            root.update_idletasks()  # blocks are measured while hidden
+            self.start()
+            root.update_idletasks()
+        except Exception:
+            self._log.exception("Docking Bay UI could not lay out before the first show")
+        return root.deiconify()
+
+    def _finish_start(self):
+        """Start if that has not happened yet, else catch up with late content."""
+        if self._alive(self.root) and "deiconify" in self.root.__dict__:
+            self._first_show()
+        if not self._started:
+            self.start()
+            return
+        if not self._alive(self.host):
+            return
+        self._measure_base_width()
+        if self._content_signature() != getattr(self, "_content_sig", None):
+            self.apply_layout()
+        else:
+            self._share_rows_with_edmc()
+            self._ensure_min_size()
 
     # -- lifecycle -------------------------------------------------------
 
     def start(self):
         """Scan the window and apply the saved layout."""
-        if not self._alive(self.host):
+        if self._started or not self._alive(self.host):
             return
         self._started = True
-        try:
-            self._base_width = max(
-                int(self.root.winfo_width()), int(self.root.winfo_reqwidth())
-            )
-        except tk.TclError:
-            self._base_width = 0
+        self._measure_base_width()
         self.discover()
         self.apply_layout(force=True)
         self._bind_reposition()
@@ -278,6 +313,14 @@ class LayoutEngine:
             )
         except Exception:
             pass
+
+    def _measure_base_width(self):
+        try:
+            self._base_width = max(
+                int(self.root.winfo_width()), int(self.root.winfo_reqwidth())
+            )
+        except tk.TclError:
+            self._base_width = 0
 
     def rescan(self):
         """Look again for plugin frames that appeared after startup."""
@@ -410,7 +453,10 @@ class LayoutEngine:
 
     def _apply_opacity(self, value):
         try:
-            self.root.attributes("-alpha", float(value) / 100.0)
+            wanted = float(value) / 100.0
+            # Setting -alpha makes Windows redraw the window, so skip a no-op.
+            if abs(float(self.root.attributes("-alpha")) - wanted) > 0.004:
+                self.root.attributes("-alpha", wanted)
         except Exception:
             pass
         try:
@@ -645,8 +691,13 @@ class LayoutEngine:
         host = self.host
         self._sync_core()
         self._pick_update_widget()
+        visible = self._ordered_visible()
+        shown = {block.key for block in visible}
+        # Only hidden blocks leave the grid. The others are moved in place:
+        # removing and re-adding them blanks the window for a moment.
         for block in self.blocks:
-            self._forget_block(block)
+            if block.key not in shown:
+                self._forget_block(block)
 
         try:
             host.grid_columnconfigure(0, weight=0)
@@ -658,12 +709,13 @@ class LayoutEngine:
 
         row = 1
         self._update_row = None
-        for block in self._ordered_visible():
+        for block in visible:
             if block.kind == "update":
                 self._update_row = row
             row = self._place_block(block, row)
         self._bottom_row = row
 
+        self._share_rows_with_edmc()
         self._place_own_row()
         self._bind_update_reposition()
         self._bind_core_alignment()
@@ -673,6 +725,35 @@ class LayoutEngine:
         # Force commander labels to align properly
         self._fix_commander_alignment()
         self._schedule_content_watch()
+
+    def _share_rows_with_edmc(self):
+        """Give EDMC our row numbers for the two rows it grids again by itself.
+
+        EDMC remembers the startup row of the Suit line and of the Update button
+        and puts them back there when the suit or theme changes. With another
+        block order those rows belong to something else.
+        """
+        try:
+            app = getattr(sys.modules.get("__main__"), "app", None)
+            if self._suit_row is not None and hasattr(app, "suit_grid_row"):
+                app.suit_grid_row = self._suit_row
+        except Exception:
+            self._log.debug("Docking Bay UI could not share the Suit row", exc_info=True)
+        if self._update_row is None:
+            return
+        block = next((b for b in self.blocks if b.kind == "update"), None)
+        if block is None:
+            return
+        try:
+            import theme as theme_mod
+            for pair, options in theme_mod.theme.widgets_pair:
+                if any(widget is own for widget in pair for own in block.widgets):
+                    options.update(
+                        row=self._update_row, column=1, columnspan=1,
+                        sticky="w", padx=(8, 0), pady=1,
+                    )
+        except Exception:
+            self._log.debug("Docking Bay UI could not share the Update row", exc_info=True)
 
     def _fix_commander_alignment(self):
         """Keep the commander labels left-aligned with one value column.
@@ -697,14 +778,16 @@ class LayoutEngine:
                 try:
                     if is_label:
                         widget.configure(anchor="w")
+                    row = self._core_rows.get(self._widget_name(widget), int(info["row"]))
                     if (
-                        str(info.get("sticky")) == "w"
+                        int(info["row"]) == row
+                        and str(info.get("sticky")) == "w"
                         and int(info.get("padx") or 0) == _PADX
                         and int(info.get("pady") or 0) == 1
                     ):
                         continue
-                    widget.grid_configure(sticky="w", padx=_PADX, pady=1)
-                except (tk.TclError, TypeError, ValueError):
+                    widget.grid_configure(row=row, sticky="w", padx=_PADX, pady=1)
+                except (tk.TclError, KeyError, TypeError, ValueError):
                     pass
 
     def _place_own_row(self):
@@ -733,68 +816,10 @@ class LayoutEngine:
             return
         row = self._update_row
         if row is None:
-            self._forget(frame)
             self._grid(frame, row=max(1, self._bottom_row), column=0, columnspan=2, sticky="ew")
             return
 
-        self._forget(frame)
-        try:
-            self._grid(frame, row=row, column=0, sticky="w")
-            self._place_retries = 0
-        except tk.TclError:
-            pass
-        return
-        if theme == 0:
-            x = int(bx) + 12
-        else:
-            x = int(bx) + _PADX
-        y = int(by) + offset
-        if y > int(by) + int(bh) - height:
-            y = int(by) + int(bh) - height
-        if y < int(by):
-            y = int(by)
-        self._forget(frame)
-        try:
-            self._grid(frame, row=row, column=0, sticky="w")
-            self._place_retries = 0
-        except tk.TclError:
-            pass
-            return
-        if int(bh) <= 0:
-            self._retry_place()
-            return
-        height = int(frame.winfo_reqheight())
-        offset = max(0, (int(bh) - height) // 2)
-        x = int(bx) + 2
-        y = int(by) + offset
-        if y > int(by) + int(bh) - height:
-            y = int(by) + int(bh) - height
-        if y < int(by):
-            y = int(by)
-        self._forget(frame)
-        try:
-            frame.place(in_=host, x=x, y=y, anchor="nw")
-            frame.lift()
-            self._place_retries = 0
-        except tk.TclError:
-            pass
-
-    def _retry_place(self):
-        """The Update row is not measurable yet, so try again shortly."""
-        if self._place_retries >= 15:
-            if self._alive(self._own_frame):
-                self._forget(self._own_frame)
-                self._grid(self._own_frame, row=max(1, self._bottom_row), column=0, columnspan=2, sticky="ew")
-            return
-        self._place_retries += 1
-        root = self.root
-        if not self._alive(root):
-            return
-        delay = min(300, 50 + self._place_retries * 15)
-        try:
-            root.after(delay, self._reposition_own)
-        except tk.TclError:
-            pass
+        self._grid(frame, row=row, column=0, columnspan=1, sticky="w")
 
     def _bind_update_reposition(self):
         """Follow the Update line when another block changes height.
@@ -1065,7 +1090,8 @@ class LayoutEngine:
                 self._schedule_content_watch(rebase=False)
             elif current == getattr(self, "_content_pending", None):
                 self._content_pending = None
-                self._apply_layout()
+                self.apply_layout()
+                self._schedule_content_watch()  # keep watching even if that failed
             else:
                 self._content_pending = current
                 self._schedule_content_watch(rebase=False)
@@ -1090,6 +1116,20 @@ class LayoutEngine:
         """
         frame.grid_propagate(flag)
         frame.pack_propagate(flag)
+
+    def _natural_height(self, frame):
+        """The height a collapsed frame needs for its content."""
+        if frame.grid_slaves() and not frame.pack_slaves():
+            # Tk lays out the rows at full size even while the frame clips them,
+            # so this needs no redraw (which would show the frame open, then shut).
+            height = int(frame.grid_bbox()[3])
+            if height > 1:
+                return height
+        self._set_propagate(frame, True)
+        frame.configure(height=0)
+        self.root.update_idletasks()  # Tk recomputes the requested size when idle
+        return max(1, int(frame.winfo_reqheight()))
+
     def _slide_frame(self, frame, target):
         """Animate a plugin frame between its natural height and a 1px sliver.
 
@@ -1103,7 +1143,18 @@ class LayoutEngine:
         jobs = self.__dict__.setdefault("_frame_jobs", {})
         if targets.get(frame) == target:
             return
+        first = frame not in targets
         targets[frame] = target
+        if first:
+            # First layout: take the final size at once. Sliding every plugin
+            # open from nothing made the window jump on startup.
+            if target == "closed":
+                try:
+                    self._set_propagate(frame, False)
+                    frame.configure(height=1)
+                except tk.TclError:
+                    pass
+            return
         old = jobs.pop(frame, None)
         if old is not None:
             try:
@@ -1113,10 +1164,7 @@ class LayoutEngine:
         try:
             start = max(1, int(frame.winfo_height())) if frame.winfo_ismapped() else 1
             if target == "open":
-                self._set_propagate(frame, True)
-                frame.configure(height=0)
-                self.root.update_idletasks()  # Tk recomputes the requested size when idle\r
-                end = max(1, int(frame.winfo_reqheight()))
+                end = self._natural_height(frame)
             else:
                 end = 1
             self._set_propagate(frame, False)
@@ -1178,18 +1226,33 @@ class LayoutEngine:
 
     def _lay_group_rows(self, block, row, column, value_column, step=1):
         for label, value in self._iter_pairs(block):
+            for widget in (label, value):
+                if widget is not None:
+                    self._core_rows[self._widget_name(widget)] = row
+            if label is not None and self._widget_name(label) == "suit_label":
+                self._suit_row = row
+                if not self._has_text(value):
+                    # Same rule as EDMC: no suit, no Suit line. The row stays reserved.
+                    self._forget(label)
+                    self._forget(value)
+                    row += step
+                    continue
             if label is not None:
                 try:
                     label.configure(anchor="w")
                 except tk.TclError:
                     pass
                 self._grid(label, row=row, column=column, sticky="w")
-                if self._widget_name(label) == "suit_label":
-                    self._suit_row = row
             if value is not None:
                 self._grid(value, row=row, column=value_column, sticky="w")
             row += step
         return row
+
+    def _has_text(self, widget):
+        try:
+            return bool(widget is not None and str(widget.cget("text")))
+        except tk.TclError:
+            return False
 
     def _grid_span_block(self, block, row, column, columnspan, rowspan):
         if block.kind == "update":

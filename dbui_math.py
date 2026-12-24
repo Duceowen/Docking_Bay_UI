@@ -74,16 +74,43 @@ def default_order(found: list) -> list:
 
 
 def merge_order(saved: list, found: list) -> list:
-    """Keep a saved order, drop missing blocks, and append newly discovered ones."""
+    """Keep a saved order, drop missing blocks, and slot in newly discovered ones.
+
+    A new plugin goes after the existing plugins but above the Update and Status
+    rows, so it never lands underneath the bottom of the window.
+    """
     found_set = set(found)
     merged = []
     for key in saved or []:
         if key in found_set and key not in merged:
             merged.append(key)
     for key in default_order(list(found)):
-        if key not in merged:
+        if key in merged:
+            continue
+        if key in FOOTER_KEYS:
             merged.append(key)
+        else:
+            merged.insert(_new_block_index(merged), key)
     return merged
+
+
+def _new_block_index(order: list) -> int:
+    """Where a new block goes: above the first footer row that follows a plugin.
+
+    A footer row the commander dragged to the very top has no plugin above it
+    and is ignored.
+    """
+    seen_plugin = False
+    for index, key in enumerate(order):
+        if key in FOOTER_KEYS:
+            if seen_plugin:
+                return index
+        elif key != CORE_KEY:
+            seen_plugin = True
+    index = len(order)
+    while index and order[index - 1] in FOOTER_KEYS:
+        index -= 1
+    return index
 
 
 def migrate_core(order, hidden, placements):
