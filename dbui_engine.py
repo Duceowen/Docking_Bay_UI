@@ -143,6 +143,8 @@ class LayoutEngine:
         self._place_job = None
         self._place_retries = 0
         self._reposition_bound = False
+        self._height_job = None
+        self._height_bound = set()
         self._update_bound = set()
         self._core_bound = set()
         self._started = False
@@ -719,6 +721,7 @@ class LayoutEngine:
         self._place_own_row()
         self._bind_update_reposition()
         self._bind_core_alignment()
+        self._bind_height_follow()
 
         self._hide_dividers()
         self._ensure_min_size()
@@ -1308,6 +1311,47 @@ class LayoutEngine:
                 getattr(self, "_width_floor", 0), getattr(self, "_base_width", 0)
             )
             root.minsize(max(need_width, floor), need_height)
+        except tk.TclError:
+            pass
+
+    def _bind_height_follow(self):
+        """Watch the plugin frames, which change height when a plugin shows or hides rows."""
+        for block in self.blocks:
+            if block.kind != "plugin":
+                continue
+            _separator, frame = self._plugin_widgets(block)
+            if frame is None or not self._alive(frame) or str(frame) in self._height_bound:
+                continue
+            try:
+                frame.bind("<Configure>", self._on_plugin_configure, add="+")
+                self._height_bound.add(str(frame))
+            except tk.TclError:
+                pass
+
+    def _on_plugin_configure(self, _event):
+        if self._in_layout or self._height_job is not None or not self._alive(self.root):
+            return
+        try:
+            self._height_job = self.root.after_idle(self._follow_height)
+        except tk.TclError:
+            self._height_job = None
+
+    def _follow_height(self):
+        """Move the minimum height along with the content.
+
+        The minimum set by the last layout would otherwise hold the window open,
+        with empty space at the bottom, after a plugin hides some of its rows.
+        """
+        self._height_job = None
+        root = self.root
+        if not self._alive(root):
+            return
+        try:
+            root.update_idletasks()
+            width, height = root.minsize()
+            need_height = int(root.winfo_reqheight())
+            if height != need_height:
+                root.minsize(width, need_height)
         except tk.TclError:
             pass
 
