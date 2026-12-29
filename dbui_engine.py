@@ -21,6 +21,7 @@ try:
         MAX_SLOT,
         MIN_OPACITY,
         PRESET_VERTICAL,
+        append_to_side,
         clean_color,
         default_order,
         merge_order,
@@ -37,6 +38,7 @@ except ImportError:
         MAX_SLOT,
         MIN_OPACITY,
         PRESET_VERTICAL,
+        append_to_side,
         clean_color,
         default_order,
         merge_order,
@@ -156,6 +158,17 @@ class LayoutEngine:
         self._drag = None
         self._ghost = None
         self._drop_target = None
+        # Side by side: a holder frame with one frame per side. Blocks keep their
+        # parent and are only gridded inside a side, so each side stacks on its own.
+        self._sides_frame = None
+        self._sides = []
+        self._side_hints = []
+        self._side_widths = [0, 0]
+        self._shape = None
+        self._target = None
+        self._core_home = None
+        self._update_home = None
+        self._own_home = None
 
     def load(self):
         self.state = self.store.load()
@@ -317,6 +330,8 @@ class LayoutEngine:
             pass
 
     def _measure_base_width(self):
+        if self._shape is not None and self._shape[0]:
+            return  # two sides are wider than the single column this is for
         try:
             self._base_width = max(
                 int(self.root.winfo_width()), int(self.root.winfo_reqwidth())
@@ -342,6 +357,8 @@ class LayoutEngine:
                 "grid_columns": 0,
                 "opacity": self.state.get("opacity"),
                 "manual_order": False,
+                "side_by_side": False,
+                "right": None,
             }
             self.save()
             self.apply_layout(force=True)
@@ -356,6 +373,7 @@ class LayoutEngine:
         if flag == self._editing:
             return
         self._editing = flag
+        self._side_widths = [0, 0]
         self._destroy_chrome()
         self.apply_layout(force=True)
         self._snap_to_content()
@@ -523,6 +541,7 @@ class LayoutEngine:
         elif key not in hidden:
             hidden.append(key)
         self.state["hidden"] = hidden
+        self._side_widths = [0, 0]
         self.apply_layout()
         self.save()
         if self._visibility_listener is not None:
@@ -533,6 +552,104 @@ class LayoutEngine:
 
     def hidden_keys(self):
         return list(self.state.get("hidden") or [])
+
+    # -- side by side ----------------------------------------------------
+
+    def is_side_by_side(self):
+        return bool(self.state.get("side_by_side"))
+
+    def set_side_by_side(self, flag):
+        """Switch between one column and two independent sides."""
+        flag = bool(flag)
+        if flag == self.is_side_by_side():
+            return
+        if flag and self.state.get("right") is None:
+            # First use: the tall plugins, and the ones that are empty until they
+            # have something to show, go right. One-line plugins stay left.
+            self.state["right"] = [
+                b.key for b in self.blocks if b.kind == "plugin" and not self._is_short(b)
+            ]
+        self.state["side_by_side"] = flag
+        self.apply_layout(force=True)
+        self.save()
+
+    def _is_right(self, block):
+        return self.is_side_by_side() and block.key in (self.state.get("right") or [])
+
+    def _build_sides(self):
+        if self._alive(self._sides_frame):
+            return
+        holder = tk.Frame(self.host, name="uicust_sides", bd=0, highlightthickness=0)
+        # Blocks are siblings of the holder, so it must be below them to not cover them.
+        holder.lower()
+        self._sides_frame = holder
+        self._sides = [tk.Frame(holder, bd=0, highlightthickness=0) for _ in range(2)]
+        self._side_hints = [
+            tk.Label(side, text=text, pady=6, bd=1, relief="groove")
+            for side, text in zip(self._sides, ("Drop here: left side", "Drop here: right side"))
+        ]
+        for side in self._sides:
+            side.grid_columnconfigure(1, weight=1)
+
+    def _place_sides(self, visible):
+        """Grid the visible blocks into the two sides. Returns True when the right is open."""
+        self._build_sides()
+        background = self._theme_color("background")
+        foreground = self._theme_color("foreground")
+        for widget in [self._sides_frame, *self._sides, *self._side_hints]:
+            if background:
+                widget.configure(bg=background)
+        for hint in self._side_hints:
+            if foreground:
+                hint.configure(fg=foreground)
+        self._sides_frame.grid(in_=self.host, row=1, column=0, columnspan=2, sticky="new")
+
+        split = ([], [])
+        for block in visible:
+            split[1 if self._is_right(block) else 0].append(block)
+        opened = self._editing or any(self._shows_something(b) for b in split[1])
+        for number, (side, hint) in enumerate(zip(self._sides, self._side_hints)):
+            self._target = side
+            row = self._place_blocks(split[number])
+            if number == 0:
+                self._bottom_row = row
+            if self._editing:
+                hint.grid(row=row + 1, column=0, columnspan=2, sticky="ew", padx=_PADX, pady=4)
+            else:
+                hint.grid_forget()
+            self._sides_frame.grid_columnconfigure(number, weight=1 if opened or not number else 0)
+            if number and not opened:
+                side.grid_forget()
+            else:
+                if number:  # open at full width at once, not in steps
+                    self._sides_frame.grid_columnconfigure(1, minsize=max(self._side_widths))
+                side.grid(row=0, column=number, sticky="new")
+        return opened
+
+    def _shows_something(self, block):
+        if block.kind != "plugin":
+            return True
+        _separator, frame = self._plugin_widgets(block)
+        return bool(frame is not None and self._alive(frame) and self._frame_has_content(frame))
+
+    def _hold_side_widths(self):
+        """Keep each open side as wide as it has needed so far.
+
+        Plugins change width as their text changes. Without this the window would
+        grow and shrink with them.
+        """
+        opened = self._shape is not None and self._shape[1]
+        for number, side in enumerate(self._sides):
+            if number and not opened:
+                self._sides_frame.grid_columnconfigure(number, minsize=0)
+                continue
+            # The right is never narrower than the left. Some plugins (LandingPad)
+            # draw themselves as wide as their frame and would shrink to nothing.
+            self._side_widths[number] = max(
+                self._side_widths[number], int(side.winfo_reqwidth()), self._side_widths[0]
+            )
+            self._sides_frame.grid_columnconfigure(number, minsize=self._side_widths[number])
+        self.root.update_idletasks()
 
     # -- discovery -------------------------------------------------------
 
@@ -709,13 +826,21 @@ class LayoutEngine:
         except tk.TclError:
             pass
 
-        row = 1
         self._update_row = None
-        for block in visible:
-            if block.kind == "update":
-                self._update_row = row
-            row = self._place_block(block, row)
-        self._bottom_row = row
+        if self.is_side_by_side():
+            shape = (True, self._place_sides(visible))
+            self._own_home = self._sides[0]
+        else:
+            shape = (False, False)
+            self._target = self._own_home = host
+            self._bottom_row = self._place_blocks(visible)
+            if self._alive(self._sides_frame):
+                self._sides_frame.grid_forget()
+        if self._update_row is not None:
+            self._own_home = self._update_home
+        self._target = None
+        reshaped = self._shape is not None and self._shape != shape
+        self._shape = shape
 
         self._share_rows_with_edmc()
         self._place_own_row()
@@ -725,9 +850,23 @@ class LayoutEngine:
 
         self._hide_dividers()
         self._ensure_min_size()
+        if reshaped:
+            self._snap_to_content()
         # Force commander labels to align properly
         self._fix_commander_alignment()
         self._schedule_content_watch()
+
+    def _place_blocks(self, blocks):
+        """Stack blocks in the current target frame. Returns the next free row."""
+        row = 1
+        for block in blocks:
+            if block.kind == "update":
+                self._update_row = row
+                self._update_home = self._target
+            elif block.kind == "group":
+                self._core_home = self._target
+            row = self._place_block(block, row)
+        return row
 
     def _share_rows_with_edmc(self):
         """Give EDMC our row numbers for the two rows it grids again by itself.
@@ -753,7 +892,7 @@ class LayoutEngine:
                 if any(widget is own for widget in pair for own in block.widgets):
                     options.update(
                         row=self._update_row, column=1, columnspan=1,
-                        sticky="w", padx=(8, 0), pady=1,
+                        sticky="w", padx=(8, 0), pady=1, in_=self._update_home,
                     )
         except Exception:
             self._log.debug("Docking Bay UI could not share the Update row", exc_info=True)
@@ -768,6 +907,7 @@ class LayoutEngine:
         core = next((b for b in self.blocks if b.kind == "group"), None)
         if core is None:
             return
+        home = self._core_home if self._alive(self._core_home) else self.host
         for label, value in self._iter_pairs(core):
             for widget, is_label in ((label, True), (value, False)):
                 if widget is None or not self._alive(widget):
@@ -783,13 +923,14 @@ class LayoutEngine:
                         widget.configure(anchor="w")
                     row = self._core_rows.get(self._widget_name(widget), int(info["row"]))
                     if (
-                        int(info["row"]) == row
+                        str(info.get("in")) == str(home)
+                        and int(info["row"]) == row
                         and str(info.get("sticky")) == "w"
                         and int(info.get("padx") or 0) == _PADX
                         and int(info.get("pady") or 0) == 1
                     ):
                         continue
-                    widget.grid_configure(row=row, sticky="w", padx=_PADX, pady=1)
+                    widget.grid_configure(in_=home, row=row, sticky="w", padx=_PADX, pady=1)
                 except (tk.TclError, KeyError, TypeError, ValueError):
                     pass
 
@@ -819,10 +960,13 @@ class LayoutEngine:
             return
         row = self._update_row
         if row is None:
-            self._grid(frame, row=max(1, self._bottom_row), column=0, columnspan=2, sticky="ew")
+            self._grid(
+                frame, in_=self._own_home or host,
+                row=max(1, self._bottom_row), column=0, columnspan=2, sticky="ew",
+            )
             return
 
-        self._grid(frame, row=row, column=0, columnspan=1, sticky="w")
+        self._grid(frame, in_=self._own_home or host, row=row, column=0, columnspan=1, sticky="w")
 
     def _bind_update_reposition(self):
         """Follow the Update line when another block changes height.
@@ -871,10 +1015,11 @@ class LayoutEngine:
                 try:
                     if widget.winfo_manager() != "grid":
                         continue
-                    row = int(widget.grid_info().get("row", -1))
+                    info = widget.grid_info()
+                    row = int(info.get("row", -1))
                 except (tk.TclError, TypeError, ValueError):
                     continue
-                if row != int(self._update_row):
+                if row != int(self._update_row) or str(info.get("in")) != str(self._update_home):
                     # EDMC regrids the Update pair at its original row on every
                     # theme change (theme.apply), which undoes our compacted
                     # order and can push the status line off the window.
@@ -1303,6 +1448,10 @@ class LayoutEngine:
             return
         try:
             root.update_idletasks()
+            if self._shape is not None and self._shape[0]:
+                self._hold_side_widths()
+                root.minsize(int(root.winfo_reqwidth()), int(root.winfo_reqheight()))
+                return
             need_width = max(int(root.winfo_reqwidth()), int(self.host.winfo_reqwidth()))
             need_height = int(root.winfo_reqheight())
             if not self._editing:
@@ -1348,6 +1497,9 @@ class LayoutEngine:
             return
         try:
             root.update_idletasks()
+            if self._shape is not None and self._shape[0]:
+                self._ensure_min_size()
+                return
             width, height = root.minsize()
             need_height = int(root.winfo_reqheight())
             if height != need_height:
@@ -1425,6 +1577,8 @@ class LayoutEngine:
             return
         kwargs.setdefault("padx", _PADX)
         kwargs.setdefault("pady", 1)
+        # Always named: a widget that is already gridded would stay where it was.
+        kwargs.setdefault("in_", self._target or self.host)
         try:
             widget.grid(**kwargs)
         except tk.TclError:
@@ -1549,8 +1703,43 @@ class LayoutEngine:
             order, hidden, source_key, visible.index(target_key)
         )
         self.state["manual_order"] = True
+        if self.is_side_by_side():
+            self._side_widths = [0, 0]
+            right = [key for key in self.state.get("right") or [] if key != source_key]
+            if target_key in right:
+                right.append(source_key)
+            self.state["right"] = right
         self.apply_layout(force=True)
         self.save()
+
+    def move_block_to_side(self, source_key, to_right):
+        """Drop an add-on on the empty part of a side: it goes to the bottom there."""
+        if not self.is_side_by_side():
+            return
+        self.state["order"], self.state["right"] = append_to_side(
+            list(self.state.get("order") or []),
+            list(self.state.get("hidden") or []),
+            list(self.state.get("right") or []),
+            source_key, to_right,
+        )
+        self._side_widths = [0, 0]
+        self.state["manual_order"] = True
+        self.apply_layout(force=True)
+        self.save()
+
+    def _side_at(self, x, y):
+        """0 for the left side, 1 for the right, None when the point is outside both."""
+        holder = self._sides_frame
+        if not self.is_side_by_side() or not self._is_mapped(holder):
+            return None
+        top = holder.winfo_rooty()
+        if not top <= y <= top + holder.winfo_height():
+            return None
+        for number, side in enumerate(self._sides):
+            left = side.winfo_rootx()
+            if self._is_mapped(side) and left <= x <= left + side.winfo_width():
+                return number
+        return None
 
     def _drag_begin(self, block, event):
         self._drag = {
@@ -1582,6 +1771,10 @@ class LayoutEngine:
         target = self._block_at(event.x_root, event.y_root)
         if target is not None:
             self.move_block_to(drag["source"], target.key)
+            return
+        side = self._side_at(event.x_root, event.y_root)
+        if side is not None:
+            self.move_block_to_side(drag["source"], bool(side))
 
     def _block_at(self, x, y):
         """The visible block whose area is under the point, title bar included."""

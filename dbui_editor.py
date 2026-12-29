@@ -56,6 +56,7 @@ class LayoutEditor:
         self.engine = engine
         self.window = None
         self._hidden_frame = None
+        self._sides_button = None
         self._listener = None
         self._title_bar = None
         self._drag_x = 0
@@ -133,7 +134,9 @@ class LayoutEditor:
             "\u2022  Drag a title bar onto another add-on to swap them.\n"
             "     The add-on you drag takes that spot; the rest shift down.\n"
             "\u2022  Click the eye to hide an add-on.\n"
-            "     Hidden add-ons appear below with a Show button."
+            "     Hidden add-ons appear below with a Show button.\n"
+            "\u2022  Side by side splits the window in two. Drag add-ons between the\n"
+            "     sides. The right side closes while it has nothing to show."
         )
         tk.Label(
             body,
@@ -155,6 +158,11 @@ class LayoutEditor:
         ).pack(fill="x")
         self._hidden_frame = tk.Frame(body, bg=background or None)
         self._hidden_frame.pack(fill="x", pady=(4, 12))
+
+        self._sides_button = _themed_button(
+            body, "", background, foreground, command=self._toggle_sides
+        )
+        self._sides_button.pack(fill="x", pady=(0, 6))
 
         buttons = tk.Frame(body, bg=background or None)
         buttons.pack(fill="x", pady=(6, 0))
@@ -179,6 +187,7 @@ class LayoutEditor:
 
     def refresh_hidden(self):
         """Rebuild the hidden add-on boxes from the engine state."""
+        self._refresh_sides_button()
         frame = self._hidden_frame
         if frame is None:
             return
@@ -231,6 +240,25 @@ class LayoutEditor:
     def _reset(self):
         if self.engine is not None:
             self.engine.reset()
+            self._place_beside()
+
+    def _toggle_sides(self):
+        if self.engine is None:
+            return
+        self.engine.set_side_by_side(not self.engine.is_side_by_side())
+        self._refresh_sides_button()
+        self._place_beside()  # the main window just changed width
+
+    def _refresh_sides_button(self):
+        button = self._sides_button
+        if button is None or self.engine is None:
+            return
+        try:
+            button.configure(
+                text="Switch to one column" if self.engine.is_side_by_side() else "Switch to side by side"
+            )
+        except tk.TclError:
+            pass
 
     def finish(self):
         """Finished editing, or the title-bar X: save the layout and close."""
@@ -254,6 +282,7 @@ class LayoutEditor:
                 engine._visibility_listener = None
         self._listener = None
         self._hidden_frame = None
+        self._sides_button = None
         if window is not None:
             try:
                 window.destroy()

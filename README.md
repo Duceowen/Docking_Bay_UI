@@ -5,7 +5,7 @@ Docking Bay UI is an EDMC plugin. It rearranges the blocks in EDMC's main window
 
 ## Download
 
-**[Download Docking Bay UI 1.4.5](https://github.com/Duceowen/Docking_Bay_UI/releases/download/1.4.5/Docking_Bay_UI.zip)** (zip) - [all releases](https://github.com/Duceowen/Docking_Bay_UI/releases)
+**[Download Docking Bay UI 1.5.0](https://github.com/Duceowen/Docking_Bay_UI/releases/download/1.5.0/Docking_Bay_UI.zip)** (zip) - [all releases](https://github.com/Duceowen/Docking_Bay_UI/releases)
 
 1. Download the zip and unzip it
 2. Copy the `Docking_Bay_UI` folder into your EDMC `plugins` directory:
@@ -18,7 +18,7 @@ Install it, then restart EDMC once so the plugin loads. After that the main wind
 
 ## Edit layout
 
-**Edit layout** turns on edit mode and opens the editor window beside the main window, in open space, without covering the main window. The editor lists any **Hidden addons** with a **Show** button for each, then **Reset to Default** and **Finished editing**. Closing the editor's X does the same as **Finished editing**: the layout is saved and edit mode turns off.
+**Edit layout** turns on edit mode and opens the editor window beside the main window, in open space, without covering the main window. The editor lists any **Hidden addons** with a **Show** button for each, then the side by side switch, **Reset to Default** and **Finished editing**. Closing the editor's X does the same as **Finished editing**: the layout is saved and edit mode turns off.
 
 In edit mode only, every block gets a contrasting title bar with a drag grip and a hide control (the eye) on its right. Outside edit mode the main window looks like a normal EDMC window: no title bars, no eyes. The window grows to fit the bars while editing and shrinks back when you finish.
 
@@ -26,11 +26,20 @@ In edit mode only, every block gets a contrasting title bar with a drag grip and
 
 Drag a block by its **title bar** and drop it onto another block. The block you drag takes that block's spot, and the block below it is pushed down one, so the rest of the order shifts down to make room. A drop that lands on the same block, or on empty space, leaves the order alone. As you drag, a highlight shows the block the drop will land on.
 
-Until you drag for the first time, short single-line blocks (for example a one-line status add-on) sink to the bottom of the list in alphabetical order. Once you drag a block, your order wins and that automatic sorting stops. **Reset** and **Reset to Default** bring the automatic sorting back.
+Until you drag for the first time, short single-line blocks (for example a one-line status add-on) sink to the bottom of the list in alphabetical order. Once you drag a block, your order wins and that automatic sorting stops. **Reset** and **Reset to Default** bring the automatic sorting back, and return to one column.
 
 A newly installed plugin appears below your other plugins, above the Update and Status rows.
 
 The layout is saved the moment you drop, and **Finished editing** saves it again.
+
+## Side by side
+
+**Switch to side by side** in the editor splits the window into a left and a right side. Each side stacks on its own, so a tall plugin on one side leaves no gaps on the other. **Switch to one column** goes back. One column is the default.
+
+- The first time you switch, taller plugins, and plugins that are empty at that moment, go to the right. One-line plugins stay on the left.
+- Drag a block onto a block on the other side to move it there, or drop it on **Drop here** to put it at the bottom of that side.
+- The right side closes while its plugins have nothing to show, and opens again when one of them does.
+- The right side is at least as wide as the left, and the sides keep their width while plugins change their text.
 
 ## Hide blocks
 

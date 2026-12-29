@@ -244,7 +244,33 @@ def clean_state(raw):
         "grid_columns": clean_grid_columns(source.get("grid_columns")),
         "opacity": clean_opacity(source.get("opacity")),
         "manual_order": bool(source.get("manual_order")),
+        "side_by_side": bool(source.get("side_by_side")),
+        # None means the commander never used side by side, so nothing is picked yet.
+        "right": string_list(source["right"]) if isinstance(source.get("right"), list) else None,
     }
+
+
+def append_to_side(order, hidden, right, source, to_right):
+    """Move a block to the bottom of one side, above that side's Update and Status rows.
+
+    Returns the new order and the new list of right-side keys.
+    """
+    order = [key for key in order if key != source]
+    right = [key for key in right if key != source]
+    if to_right:
+        right.append(source)
+    side = [
+        key for key in order
+        if key not in set(hidden) and (key in right) == bool(to_right)
+    ]
+    above = [key for key in side if key not in FOOTER_KEYS]
+    if above:
+        order.insert(order.index(above[-1]) + 1, source)
+    elif side:
+        order.insert(order.index(side[0]), source)
+    else:
+        order.append(source)
+    return order, right
 
 
 def clean_opacity(value):
