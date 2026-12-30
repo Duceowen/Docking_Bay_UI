@@ -5,7 +5,7 @@ Docking Bay UI is an EDMC plugin. It rearranges the blocks in EDMC's main window
 
 ## Download
 
-**[Download Docking Bay UI 1.5.0](https://github.com/Duceowen/Docking_Bay_UI/releases/download/1.5.0/Docking_Bay_UI.zip)** (zip) - [all releases](https://github.com/Duceowen/Docking_Bay_UI/releases)
+**[Download Docking Bay UI 1.5.1](https://github.com/Duceowen/Docking_Bay_UI/releases/download/1.5.1/Docking_Bay_UI.zip)** (zip) - [all releases](https://github.com/Duceowen/Docking_Bay_UI/releases)
 
 1. Download the zip and unzip it
 2. Copy the `Docking_Bay_UI` folder into your EDMC `plugins` directory:

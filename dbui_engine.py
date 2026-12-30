@@ -126,6 +126,9 @@ class Block:
                 continue
         return False
 
+# How often a side checks whether it still needs its width (side by side only).
+_RELAX_MS = 5000
+
 
 class LayoutEngine:
     def __init__(self, plugin_dir):
@@ -164,6 +167,8 @@ class LayoutEngine:
         self._sides = []
         self._side_hints = []
         self._side_widths = [0, 0]
+        self._side_needs = [[0, 0], [0, 0]]
+        self._relax_job = None
         self._shape = None
         self._target = None
         self._core_home = None
@@ -633,10 +638,11 @@ class LayoutEngine:
         return bool(frame is not None and self._alive(frame) and self._frame_has_content(frame))
 
     def _hold_side_widths(self):
-        """Keep each open side as wide as it has needed so far.
+        """Keep each open side as wide as it has needed lately.
 
         Plugins change width as their text changes. Without this the window would
-        grow and shrink with them.
+        grow and shrink with them. _relax_side_widths lets go of width that is no
+        longer needed.
         """
         opened = self._shape is not None and self._shape[1]
         for number, side in enumerate(self._sides):
@@ -645,11 +651,46 @@ class LayoutEngine:
                 continue
             # The right is never narrower than the left. Some plugins (LandingPad)
             # draw themselves as wide as their frame and would shrink to nothing.
-            self._side_widths[number] = max(
-                self._side_widths[number], int(side.winfo_reqwidth()), self._side_widths[0]
-            )
+            need = int(side.winfo_reqwidth())
+            self._side_needs[number][1] = max(self._side_needs[number][1], need)
+            self._side_widths[number] = max(self._side_widths[number], need, self._side_widths[0])
             self._sides_frame.grid_columnconfigure(number, minsize=self._side_widths[number])
         self.root.update_idletasks()
+        if self._relax_job is None:
+            self._relax_job = self.root.after(_RELAX_MS, self._relax_side_widths)
+
+    def _relax_side_widths(self):
+        """Let a side get narrower once nothing has needed its width for a while.
+
+        One long status message would otherwise leave the window stretched until
+        the next restart. A side that got shorter text sends no event while its
+        width is held, so this looks every few seconds.
+        """
+        self._relax_job = None
+        if not self._alive(self.root) or not self._alive(self._sides_frame):
+            return
+        if self._shape is None or not self._shape[0]:
+            return
+        try:
+            if not self._editing and not self._in_layout:
+                left = 0
+                narrower = False
+                for number, side in enumerate(self._sides):
+                    before, lately = self._side_needs[number]
+                    lately = max(lately, int(side.winfo_reqwidth()))
+                    self._side_needs[number] = [lately, 0]
+                    width = max(before, lately, left)
+                    if number == 0:
+                        left = width
+                    if width < self._side_widths[number]:
+                        self._side_widths[number] = width
+                        narrower = True
+                if narrower:
+                    self._ensure_min_size()
+            if self._relax_job is None:
+                self._relax_job = self.root.after(_RELAX_MS, self._relax_side_widths)
+        except tk.TclError:
+            pass
 
     # -- discovery -------------------------------------------------------
 
