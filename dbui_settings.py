@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import sys
 import tkinter as tk
-from tkinter import colorchooser, ttk
+from tkinter import colorchooser, filedialog, ttk
+from tkinter import font as tkfont
 
 try:
     from .dbui_math import (
@@ -34,7 +35,7 @@ def build_settings(parent, engine):
 
     # EDMC sizes the Settings dialog to its tallest tab. Cap this tab and
     # scroll its content so the dialog's OK button stays on screen.
-    canvas = tk.Canvas(frame, highlightthickness=0, bd=0, relief="flat", width=520)
+    canvas = tk.Canvas(frame, highlightthickness=0, bd=0, relief="flat", width=520, height=300)
     scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
     canvas.configure(yscrollcommand=scrollbar.set)
     canvas.grid(row=0, column=0, sticky="nsew")
@@ -48,71 +49,30 @@ def build_settings(parent, engine):
     cap = _settings_cap(frame)
     row = 1
 
-    intro = (
-        "Docking Bay UI arranges the main window. Click Edit layout on the main window to edit the layout. "
-        "Cmdr, Ship, Suit, System, and Station are one block named Commander. "
-        "Clear a box below to hide an element. A hidden block stays in the list, and Hide on a block does the same thing. "
-        "The edit window lists every hidden block with a button to bring it back."
-    )
-    nb.Label(content, text=intro, wraplength=460, justify="left").grid(
-        row=row, column=0, columnspan=3, sticky="ew", padx=8, pady=(0, 8)
-    )
-    row += 1
-
-    # A plain tk.Frame would paint the gray system button face on the white
-    # settings page. Use the notebook frame style EDMC already configured.
-    if sys.platform == "win32":
-        buttons = ttk.Frame(content, style="nb.TFrame")
-    else:
-        buttons = ttk.Frame(content)
-    buttons.grid(row=row, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 6))
-    nb.Button(buttons, text="Rescan", command=engine.rescan).pack(side="left", padx=(0, 6))
-    nb.Button(buttons, text="Reset", command=lambda: _reset(engine, frame)).pack(side="left")
-    row += 1
-
-    nb.Label(content, text="Turn elements on or off", anchor="w").grid(
-        row=row, column=0, columnspan=3, sticky="w", padx=8, pady=(8, 2)
-    )
-    row += 1
-
-    hidden = set(engine.state.get("hidden") or [])
     variables = []
+    row = _panel_settings(nb, content, engine, row, variables)
+
+    row = _heading(nb, content, row, "Show in the main window")
+    grid = _row_frame(content, row)
+    row += 1
+    hidden = set(engine.state.get("hidden") or [])
     checks = []
     blocks = list(engine.blocks)
     if not blocks:
-        nb.Label(content, text="The main window has not been scanned yet. Press Rescan.").grid(
-            row=row, column=0, columnspan=3, sticky="w", padx=8, pady=2
-        )
-        row += 1
-    for block in blocks:
+        nb.Label(grid, text="Nothing found yet. Press Rescan add-ons below.").grid(sticky="w")
+    half = (len(blocks) + 1) // 2
+    for number, block in enumerate(blocks):
         variable = tk.BooleanVar(value=block.key not in hidden)
         variables.append(variable)
         checks.append((block.key, variable))
         nb.Checkbutton(
-            content,
+            grid,
             text=block.title,
             variable=variable,
             command=lambda key=block.key, var=variable: engine.set_visible(key, bool(var.get())),
-        ).grid(row=row, column=0, columnspan=3, sticky="w", padx=24, pady=1)
-        row += 1
+        ).grid(row=number % half, column=number // half, sticky="w", padx=(0, 32), pady=1)
 
-    nb.Label(content, text="Appearance", anchor="w").grid(
-        row=row, column=0, columnspan=3, sticky="w", padx=8, pady=(12, 2)
-    )
-    row += 1
-
-    nb.Label(
-        content,
-        text=(
-            "Normal text and Highlighted text recolor the main window. "
-            "Pick opens the color chooser. Defaults restores theme orange and white. "
-            "These are the same colors as Settings > Appearance."
-        ),
-        wraplength=460,
-        justify="left",
-    ).grid(row=row, column=0, columnspan=3, sticky="ew", padx=8, pady=(0, 4))
-    row += 1
-
+    row = _heading(nb, content, row, "Colors")
     # Building the radios and the color fields must not push Appearance's
     # colors onto the main window. A shared theme variable can notify the
     # other tab while these widgets are created.
@@ -121,83 +81,59 @@ def build_settings(parent, engine):
     theme_var = _theme_variable(dialog)
     variables.append(theme_var)
     theme_default, theme_dark, theme_transparent = _theme_ids()
-    nb.Label(content, text="Theme", anchor="w").grid(row=row, column=0, sticky="w", padx=8, pady=(4, 2))
+    themes = _row_frame(content, row)
     row += 1
     theme_choices = [("Default", theme_default), ("Dark", theme_dark)]
     if sys.platform == "win32":
         theme_choices.append(("Transparent", theme_transparent))
-    for label, value in theme_choices:
+    for number, (label, value) in enumerate(theme_choices):
         nb.Radiobutton(
-            content,
+            themes,
             text=label,
             variable=theme_var,
             value=value,
             command=lambda: _theme_picked(frame),
-        ).grid(row=row, column=0, columnspan=3, sticky="w", padx=24, pady=1)
-        row += 1
+        ).grid(row=0, column=number, sticky="w", padx=(0, 16), pady=1)
 
     normal_var = tk.StringVar(value=engine.appearance_color(0))
     highlight_var = tk.StringVar(value=engine.appearance_color(1))
     variables.extend((normal_var, highlight_var))
     color_vars = (normal_var, highlight_var)
-    color_inputs = []
-    labels = ("Normal text", "Highlighted text")
-    for index, label in enumerate(labels):
-        nb.Label(content, text=label, anchor="w").grid(row=row, column=0, sticky="w", padx=8, pady=2)
-        entry = nb.EntryMenu(content, textvariable=color_vars[index], width=18)
-        entry.grid(row=row, column=1, sticky="w", padx=4, pady=2)
-        pick = nb.Button(
-            content,
-            text="Pick",
+    # The samples show the color on EDMC's dark background. A click opens the color chooser.
+    colors = _row_frame(content, row)
+    row += 1
+    previews = []
+    for index, (label, sample) in enumerate((("Normal text", "Station"), ("Highlighted text", "Hutton Orbital"))):
+        nb.Label(colors, text=label, anchor="w").grid(row=index, column=0, sticky="w", padx=(0, 12), pady=2)
+        nb.EntryMenu(colors, textvariable=color_vars[index], width=12).grid(
+            row=index, column=1, sticky="w", padx=(0, 8), pady=2
+        )
+        preview = tk.Button(
+            colors,
+            text=sample,
+            width=16,
+            background="grey4",
+            activebackground="grey4",
             command=lambda which=index: _pick_appearance(engine, frame, which, color_vars),
         )
-        pick.grid(row=row, column=2, sticky="w", padx=4, pady=2)
-        color_inputs.extend((entry, pick))
-        row += 1
+        preview.grid(row=index, column=2, sticky="w", pady=2)
+        previews.append(preview)
+    previews = tuple(previews)
 
-    nb.Label(content, text="Preview", anchor="w").grid(row=row, column=0, sticky="w", padx=8, pady=(6, 2))
-    preview_normal = tk.Button(
-        content,
-        text="Station",
-        background="grey4",
-        activebackground="grey4",
-        command=lambda: _pick_appearance(engine, frame, 0, color_vars),
-    )
-    preview_normal.grid(row=row, column=1, sticky="ew", padx=4, pady=2)
+    actions = _row_frame(content, row)
     row += 1
-    preview_highlight = tk.Button(
-        content,
-        text="  Hutton Orbital  ",
-        background="grey4",
-        activebackground="grey4",
-        command=lambda: _pick_appearance(engine, frame, 1, color_vars),
-    )
-    preview_highlight.grid(row=row, column=1, sticky="ew", padx=4, pady=(0, 4))
-    previews = (preview_normal, preview_highlight)
-    color_inputs.extend(previews)
-    row += 1
-
     nb.Button(
-        content,
-        text="Defaults",
-        command=lambda: _restore_appearance_defaults(engine, frame, color_vars),
-    ).grid(row=row, column=0, sticky="w", padx=8, pady=(4, 8))
+        actions, text="Apply colors", command=lambda: _apply_appearance(engine, frame, color_vars)
+    ).pack(side="left", padx=(0, 6), pady=(4, 0))
     nb.Button(
-        content,
-        text="Apply appearance colors",
-        command=lambda: _apply_appearance(engine, frame, color_vars),
-    ).grid(row=row, column=1, sticky="w", padx=4, pady=(4, 8))
-    row += 1
+        actions, text="Default colors", command=lambda: _restore_appearance_defaults(engine, frame, color_vars)
+    ).pack(side="left", pady=(4, 0))
 
     for variable in color_vars:
         variable.trace_add("write", lambda *_args: _colors_edited(frame))
 
-    nb.Label(
-        content,
-        text="Window opacity. 100 is solid. The window stays visible enough to change this back.",
-        wraplength=460,
-        justify="left",
-    ).grid(row=row, column=0, columnspan=3, sticky="ew", padx=8, pady=(4, 2))
+    row = _heading(nb, content, row, "Window opacity")
+    fade = _row_frame(content, row)
     row += 1
 
     opacity = tk.IntVar(value=int(engine.state.get("opacity") or 100))
@@ -206,7 +142,7 @@ def build_settings(parent, engine):
     # must not mark the opacity as a commander choice.
     frame._ui_customizer_suppress = True
     scale = ttk.Scale(
-        content,
+        fade,
         from_=15,
         to=100,
         orient="horizontal",
@@ -214,12 +150,20 @@ def build_settings(parent, engine):
         variable=opacity,
         command=lambda value: _opacity_moved(engine, frame, value),
     )
-    scale.grid(row=row, column=0, sticky="w", padx=8, pady=(0, 8))
+    scale.grid(row=0, column=0, sticky="w")
     scale.bind("<ButtonRelease-1>", lambda _event: _opacity_released(engine, frame))
-    opacity_value = nb.Label(content, text="%d%%" % opacity.get(), anchor="w")
-    opacity_value.grid(row=row, column=1, sticky="w", padx=(4, 8), pady=(0, 8))
+    opacity_value = nb.Label(fade, text="%d%%" % opacity.get(), anchor="w")
+    opacity_value.grid(row=0, column=1, sticky="w", padx=(8, 0))
     frame._ui_customizer_suppress = False
+
+    row = _heading(nb, content, row, "Layout")
+    layout = _row_frame(content, row)
+    nb.Button(layout, text="Reset layout", command=lambda: _reset(engine, frame)).pack(side="left", padx=(0, 6))
+    nb.Button(layout, text="Rescan add-ons", command=engine.rescan).pack(side="left")
     row += 1
+    nb.Label(
+        content, text="To move add-ons, click Edit layout in the main window.", anchor="w"
+    ).grid(row=row, column=0, columnspan=3, sticky="w", padx=24, pady=(4, 8))
 
     # Keep the Tcl variables alive for as long as EDMC keeps this frame.
     frame._ui_customizer_vars = variables
@@ -227,10 +171,10 @@ def build_settings(parent, engine):
         "checks": checks,
         "colors": color_vars,
         "opacity": opacity,
+        "panel": content.panel_var,
         "opacity_label": opacity_value,
         "theme": theme_var,
         "previews": previews,
-        "color_inputs": color_inputs,
     }
     _sync_preview(frame)
     _arm_color_buttons(engine, frame, dialog, color_vars)
@@ -243,6 +187,74 @@ def build_settings(parent, engine):
     frame.bind("<Destroy>", _forget_listener, add="+")
     _finish_scroll(frame, canvas, content, scrollbar, window_id, cap)
     return frame
+
+
+def choose_picture(engine, parent):
+    """Let the commander pick the picture for the panel's portrait."""
+    path = filedialog.askopenfilename(
+        parent=parent,
+        title="Portrait picture",
+        filetypes=[("Pictures", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")],
+    )
+    if path:
+        engine.set_panel_option("panel_picture", path)
+
+
+def _heading(nb, content, row, text, above=14):
+    """A bold section title. Returns the next free row."""
+    font = tkfont.nametofont("TkDefaultFont").copy()
+    font.configure(weight="bold")
+    label = nb.Label(content, text=text, anchor="w", font=font)
+    label.bold_font = font  # Tk drops a font nobody holds on to
+    label.grid(row=row, column=0, columnspan=3, sticky="w", padx=8, pady=(above, 2))
+    return row + 1
+
+
+def _row_frame(content, row):
+    """An indented strip for widgets that sit side by side."""
+    # A plain tk.Frame would paint the gray system button face on the white
+    # settings page. Use the notebook frame style EDMC already configured.
+    if sys.platform == "win32":
+        frame = ttk.Frame(content, style="nb.TFrame")
+    else:
+        frame = ttk.Frame(content)
+    frame.grid(row=row, column=0, columnspan=3, sticky="w", padx=(24, 8), pady=1)
+    return frame
+
+
+def _panel_settings(nb, content, engine, row, variables):
+    """The enhanced commander panel and its options. Returns the next free row."""
+    row = _heading(nb, content, row, "Commander panel", 6)
+    panel = tk.BooleanVar(value=bool(engine.state.get("panel")))
+    motion = tk.BooleanVar(value=bool(engine.state.get("panel_motion", True)))
+    white = tk.BooleanVar(value=bool(engine.state.get("panel_white")))
+    variables.extend((panel, motion, white))
+    content.panel_var = panel
+    nb.Checkbutton(
+        content,
+        text="Enhanced commander panel: your bounty, crime levels, carriers and target",
+        variable=panel,
+        command=lambda: engine.set_panel(panel.get()),
+    ).grid(row=row, column=0, columnspan=3, sticky="w", padx=(24, 8), pady=1)
+    options = _row_frame(content, row + 1)
+    options.grid_configure(padx=(44, 8))
+    nb.Checkbutton(
+        options, text="Animations", variable=motion,
+        command=lambda: engine.set_panel_option("panel_motion", motion.get()),
+    ).pack(side="left", padx=(0, 16))
+    nb.Checkbutton(
+        options, text="White helmet, like 1984", variable=white,
+        command=lambda: engine.set_panel_option("panel_white", white.get()),
+    ).pack(side="left")
+    pictures = _row_frame(content, row + 2)
+    pictures.grid_configure(padx=(44, 8), pady=(2, 0))
+    nb.Button(
+        pictures, text="Use my own picture", command=lambda: choose_picture(engine, content.winfo_toplevel())
+    ).pack(side="left", padx=(0, 6))
+    nb.Button(
+        pictures, text="Back to the helmet", command=lambda: engine.set_panel_option("panel_picture", "")
+    ).pack(side="left")
+    return row + 3
 
 
 def _settings_background():
@@ -611,6 +623,7 @@ def _reset(engine, frame) -> None:
         form["colors"][0].set(engine.appearance_color(0))
         form["colors"][1].set(engine.appearance_color(1))
         form["opacity"].set(int(engine.state.get("opacity") or 100))
+        form["panel"].set(bool(engine.state.get("panel")))
         _configure_quiet(form.get("opacity_label"), text="%d%%" % int(engine.state.get("opacity") or 100))
     finally:
         frame._ui_customizer_suppress = False

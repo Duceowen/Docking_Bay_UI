@@ -61,6 +61,18 @@ def _open_edit(parent):
     EDITOR = LayoutEditor(ENGINE)
 
 
+def journal_entry(cmdr, is_beta, system, station, entry, state):
+    """The game wrote something new. The enhanced commander panel reads it."""
+    if ENGINE is not None:
+        ENGINE.on_journal()
+
+
+def dashboard_entry(cmdr, is_beta, entry):
+    """The game's live status, for the enhanced commander panel."""
+    if ENGINE is not None:
+        ENGINE.on_status(entry)
+
+
 def plugin_prefs(parent, cmdr, is_beta):
     """Settings tab - visibility, appearance colors, and window opacity."""
     if ENGINE is None:

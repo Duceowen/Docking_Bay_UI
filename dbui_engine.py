@@ -17,6 +17,7 @@ try:
         CORE_KEY,
         DEFAULT_DARK_HIGHLIGHT,
         DEFAULT_DARK_TEXT,
+        FOOTER_KEYS,
         MAX_OPACITY,
         MAX_SLOT,
         MIN_OPACITY,
@@ -24,9 +25,12 @@ try:
         append_to_side,
         clean_color,
         default_order,
+        empty_corner,
+        join_footer,
         merge_order,
         migrate_core,
         move_visible_key,
+        without_status,
     )
     from .dbui_store import LayoutStore
 except ImportError:
@@ -34,6 +38,7 @@ except ImportError:
         CORE_KEY,
         DEFAULT_DARK_HIGHLIGHT,
         DEFAULT_DARK_TEXT,
+        FOOTER_KEYS,
         MAX_OPACITY,
         MAX_SLOT,
         MIN_OPACITY,
@@ -41,9 +46,12 @@ except ImportError:
         append_to_side,
         clean_color,
         default_order,
+        empty_corner,
+        join_footer,
         merge_order,
         migrate_core,
         move_visible_key,
+        without_status,
     )
     from dbui_store import LayoutStore
 
@@ -74,6 +82,11 @@ EYE = "\U0001F441"
 
 OUTFITTING_ICON = "outfitting.png"
 OUTFITTING_ICON_PX = 20
+# Empty pixels between the icon and the words "Edit layout".
+OUTFITTING_ICON_GAP = 6
+
+# Title of the bar that moves the Edit layout, Update and Status lines together.
+_FOOTER_TITLE = "Edit layout + Update"
 
 
 def _load_outfitting_icon(master, size: int = OUTFITTING_ICON_PX):
@@ -94,6 +107,12 @@ def _load_outfitting_icon(master, size: int = OUTFITTING_ICON_PX):
         factor = int(round(width / float(size)))
         if factor > 1:
             image = image.subsample(factor, factor)
+        # A label has no setting for the space beside its image, so widen the image.
+        wide = tk.PhotoImage(
+            master=master, width=image.width() + OUTFITTING_ICON_GAP, height=image.height()
+        )
+        wide.tk.call(wide, "copy", image, "-to", 0, 0)
+        image = wide
     except (tk.TclError, ValueError, ZeroDivisionError):
         pass
     return image
@@ -105,6 +124,11 @@ def plugin_logger():
         return EDMCLogging.get_plugin_logger("Docking Bay UI")
     except Exception:
         return logger
+
+
+def _journal_folder():
+    from config import config
+    return config.get_str("journaldir") or config.default_journal_dir
 
 
 class Block:
@@ -127,7 +151,29 @@ class Block:
         return False
 
 # How often a side checks whether it still needs its width (side by side only).
-_RELAX_MS = 5000
+# Unneeded width goes away after two quiet checks, so within about 10 seconds.
+_RELAX_MS = 3000
+
+# Side by side: pixels kept under the shorter side, and the smallest corner to cut off.
+_CUT_MARGIN = 6
+_CUT_SMALLEST = 16
+
+
+def _shape_api():
+    """The Windows calls that give a window a shape, with 64-bit safe handles."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    gdi32 = ctypes.WinDLL("gdi32")
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+    gdi32.CreateRectRgn.argtypes = [ctypes.c_int] * 4
+    gdi32.CreateRectRgn.restype = wintypes.HRGN
+    gdi32.CombineRgn.argtypes = [wintypes.HRGN, wintypes.HRGN, wintypes.HRGN, ctypes.c_int]
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    return user32, gdi32
 
 
 class LayoutEngine:
@@ -169,11 +215,17 @@ class LayoutEngine:
         self._side_widths = [0, 0]
         self._side_needs = [[0, 0], [0, 0]]
         self._relax_job = None
+        self._cut = None  # what the window is cut to now: (window id, corner)
+        self._grip = None  # EDMC's resize handle, once we have moved it
         self._shape = None
         self._target = None
         self._core_home = None
         self._update_home = None
         self._own_home = None
+        self.panel = None  # the enhanced commander panel, once it has been switched on
+        self.tracker = None  # reads the journal for that panel
+        self._panel_failed = False
+        self._on_edit = None
 
     def load(self):
         self.state = self.store.load()
@@ -189,11 +241,104 @@ class LayoutEngine:
             self.save()
         except Exception:
             self._log.exception("Docking Bay UI could not save on shutdown")
+        if self.tracker is not None:
+            self.tracker.stop()
+            self.tracker = None
+
+    # -- enhanced commander panel ----------------------------------------
+
+    def panel_on(self):
+        """True while the panel stands in for the commander and bottom lines."""
+        return (
+            bool(self.state.get("panel"))
+            and CORE_KEY not in (self.state.get("hidden") or [])
+            and any(b.kind == "group" for b in self.blocks)
+            and self._make_panel()
+        )
+
+    def _make_panel(self):
+        if self.panel is not None and self._alive(self.panel.widget):
+            return True
+        if self._panel_failed or not self._alive(self.host):
+            return False
+        try:
+            try:
+                from .dbui_journal import Follower
+                from .dbui_panel import CommanderPanel
+            except ImportError:
+                from dbui_journal import Follower
+                from dbui_panel import CommanderPanel
+            self.panel = CommanderPanel(self, self.host, self._toggle_edit)
+            if self.tracker is None:
+                self.tracker = Follower(self.plugin_dir, _journal_folder(), self._log)
+            return True
+        except Exception:
+            # The normal lines stay in place, so the window keeps working.
+            self._panel_failed = True
+            self.panel = None
+            self._log.exception("Docking Bay UI could not open the enhanced commander panel")
+            return False
+
+    def set_panel(self, flag):
+        """Switch between the panel and EDMC's own lines."""
+        self.state["panel"] = bool(flag)
+        self._panel_failed = False
+        self._side_widths = [0, 0]
+        self._destroy_chrome()
+        self.apply_layout(force=True)
+        if not flag and self.tracker is not None:
+            self.tracker.stop()
+            self.tracker = None
+            self._forget(self.panel.widget if self.panel is not None else None)
+        elif flag and self.tracker is None and self.panel is not None:
+            self.panel.widget.destroy()  # made again together with its journal reader
+            self.panel = None
+            self.apply_layout(force=True)
+        self._snap_to_content()
+        self._schedule_settle()
+        self.save()
+
+    def set_panel_option(self, name, value):
+        self.state[name] = value
+        self.save()
+        if self.panel is not None and self._is_mapped(self.panel.widget):
+            self.panel.refresh(force=True)
+
+    def _toggle_edit(self):
+        if self.editor is not None:
+            self.editor.finish()
+        elif self._on_edit is not None:
+            self._on_edit()
+
+    def on_journal(self):
+        if self.tracker is not None:
+            self.tracker.poke()
+
+    def on_status(self, entry):
+        if self.panel is not None:
+            self.panel.on_status(entry)
+
+    def edmc_widget(self, name):
+        """One of EDMC's own widgets in the main window, shown or not."""
+        for block in self.blocks:
+            for widget in block.widgets:
+                if self._widget_name(widget) == name and self._alive(widget):
+                    return widget
+        return None
+
+    def _hide_replaced_lines(self):
+        """EDMC puts its Suit and Update lines back by itself, on top of the panel."""
+        for block in self.blocks:
+            if block.kind in ("group", "update", "single"):
+                for widget in block.widgets:
+                    self._forget(widget)
+        self._forget(self._own_frame)
 
     def build_app_row(self, parent, on_click=None):
         """Return the Edit layout button row for EDMC's main window."""
         try:
             self.host = parent.master
+            self._on_edit = on_click
             self.root = parent.winfo_toplevel()
         except tk.TclError:
             self._log.exception("Docking Bay UI could not see the EDMC window")
@@ -364,6 +509,10 @@ class LayoutEngine:
                 "manual_order": False,
                 "side_by_side": False,
                 "right": None,
+                "panel": False,
+                "panel_motion": self.state.get("panel_motion", True),
+                "panel_white": self.state.get("panel_white"),
+                "panel_picture": self.state.get("panel_picture"),
             }
             self.save()
             self.apply_layout(force=True)
@@ -579,7 +728,11 @@ class LayoutEngine:
         self.save()
 
     def _is_right(self, block):
-        return self.is_side_by_side() and block.key in (self.state.get("right") or [])
+        key = "update" if block.key == "status" and self._has_update_block() else block.key
+        return self.is_side_by_side() and key in (self.state.get("right") or [])
+
+    def _has_update_block(self):
+        return any(b.kind == "update" for b in self.blocks)
 
     def _build_sides(self):
         if self._alive(self._sides_frame):
@@ -595,6 +748,7 @@ class LayoutEngine:
         ]
         for side in self._sides:
             side.grid_columnconfigure(1, weight=1)
+        self._bind_shape()
 
     def _place_sides(self, visible):
         """Grid the visible blocks into the two sides. Returns True when the right is open."""
@@ -692,6 +846,87 @@ class LayoutEngine:
         except tk.TclError:
             pass
 
+    # -- window shape ----------------------------------------------------
+
+    def _bind_shape(self):
+        """Keep the cut-off corner in step with the sides and with EDMC's window."""
+        for widget in self._sides:
+            widget.bind("<Configure>", lambda _event: self._cut_empty_corner(), add="+")
+        self.root.bind("<Map>", self._on_root_map, add="+")
+
+    def _on_root_map(self, event):
+        # EDMC makes a new window when it is minimized, restored or re-themed.
+        if event.widget is not self.root:
+            return
+        try:
+            self.root.after_idle(self._cut_empty_corner, True)
+            # The blocks may not be on screen yet at that point, so look once more.
+            self.root.after(150, self._cut_empty_corner)
+        except tk.TclError:
+            pass
+
+    def _cut_empty_corner(self, force=False):
+        """Cut the empty corner off the window, so side by side can be an L shape.
+
+        Only on Windows and only while EDMC draws its own title bar (the dark and
+        transparent themes). The cut part is really gone: clicks there reach
+        whatever is behind the window.
+        """
+        if sys.platform != "win32" or not self._alive(self.root) or not self._alive(self._sides_frame):
+            return
+        try:
+            corner = self._find_empty_corner()
+            user32, gdi32 = _shape_api()
+            window = user32.GetParent(self.root.winfo_id())
+            wanted = (window, corner)
+            if wanted == self._cut and not force:
+                self._move_grip(corner)  # EDMC makes a new one when settings are saved
+                return
+            if corner is None and self._cut is None:
+                return
+            region = None
+            if corner is not None:
+                number, top, split = corner
+                far = 32000  # past any window edge, so growing never clips content
+                region = gdi32.CreateRectRgn(0, 0, far, top)
+                rest = gdi32.CreateRectRgn(*((split, top, far, far) if number == 0 else (0, top, split, far)))
+                gdi32.CombineRgn(region, region, rest, 2)  # RGN_OR
+                gdi32.DeleteObject(rest)
+            if not user32.SetWindowRgn(window, region, True) and region:
+                gdi32.DeleteObject(region)  # Windows only takes it over when it worked
+                return
+            self._cut = wanted if corner is not None else None
+            self._move_grip(corner)
+        except Exception:
+            self._log.debug("Docking Bay UI could not shape the window", exc_info=True)
+
+    def _find_empty_corner(self):
+        """(shorter side, top of the corner, x between the sides) or None."""
+        root = self.root
+        if self._editing or self._shape != (True, True) or not root.overrideredirect():
+            return None
+        if not all(self._is_mapped(side) for side in self._sides):
+            return None
+        x, y = root.winfo_rootx(), root.winfo_rooty()
+        bottoms = [side.winfo_rooty() - y + side.winfo_height() for side in self._sides]
+        found = empty_corner(bottoms, root.winfo_height(), _CUT_MARGIN, _CUT_SMALLEST)
+        return None if found is None else (*found, self._sides[1].winfo_rootx() - x)
+
+    def _move_grip(self, corner):
+        """Put EDMC's resize handle on the corner that is left at the bottom right."""
+        app = getattr(sys.modules.get("__main__"), "app", None)
+        grip = getattr(app, "resize_grip", None)
+        if grip is None or not self._alive(grip) or grip.winfo_manager() != "place":
+            return
+        if self._grip is not grip and self._alive(self._grip):
+            self._grip.place_forget()  # EDMC leaves its previous handle behind
+        self._grip = grip
+        if corner is not None and corner[0] == 1:
+            above = grip.master.winfo_rooty() - self.root.winfo_rooty()
+            grip.place_configure(relx=1.0, rely=0, y=corner[1] - above, anchor="se")
+        else:
+            grip.place_configure(relx=1.0, rely=1.0, y=0, anchor="se")
+
     # -- discovery -------------------------------------------------------
 
     def discover(self):
@@ -763,7 +998,7 @@ class LayoutEngine:
             self.state.get("hidden") or [],
             self.state.get("placements") or {},
         )
-        self.state["order"] = merge_order(order, found)
+        self.state["order"] = join_footer(merge_order(order, found))
         self.state["hidden"] = hidden
         self.state["placements"] = placements
 
@@ -868,6 +1103,9 @@ class LayoutEngine:
             pass
 
         self._update_row = None
+        panel_on = self.panel_on()
+        if not panel_on and self.panel is not None:
+            self._forget(self.panel.widget)
         if self.is_side_by_side():
             shape = (True, self._place_sides(visible))
             self._own_home = self._sides[0]
@@ -895,16 +1133,14 @@ class LayoutEngine:
             self._snap_to_content()
         # Force commander labels to align properly
         self._fix_commander_alignment()
+        self._cut_empty_corner()
         self._schedule_content_watch()
 
     def _place_blocks(self, blocks):
         """Stack blocks in the current target frame. Returns the next free row."""
         row = 1
         for block in blocks:
-            if block.kind == "update":
-                self._update_row = row
-                self._update_home = self._target
-            elif block.kind == "group":
+            if block.kind == "group":
                 self._core_home = self._target
             row = self._place_block(block, row)
         return row
@@ -948,6 +1184,9 @@ class LayoutEngine:
         core = next((b for b in self.blocks if b.kind == "group"), None)
         if core is None:
             return
+        if self.panel_on():
+            self._hide_replaced_lines()
+            return
         home = self._core_home if self._alive(self._core_home) else self.host
         for label, value in self._iter_pairs(core):
             for widget, is_label in ((label, True), (value, False)):
@@ -987,6 +1226,9 @@ class LayoutEngine:
         """
         frame = self._own_frame
         if frame is None or not self._alive(frame):
+            return
+        if self.panel_on():  # it has its own Edit layout button
+            self._forget(frame)
             return
 
         try:
@@ -1028,6 +1270,7 @@ class LayoutEngine:
                 continue
             try:
                 widget.bind("<Configure>", self._on_update_configure, add="+")
+                widget.bind("<Map>", self._on_update_configure, add="+")
                 self._update_bound.add(key)
             except tk.TclError:
                 pass
@@ -1048,14 +1291,21 @@ class LayoutEngine:
         if self._in_layout or not self._alive(self.host):
             return
         self._update_pick = None
+        if self.panel_on():
+            self._hide_replaced_lines()
+            return
         block = next((b for b in self.blocks if b.kind == "update"), None)
         if block is not None and self._update_row is not None:
+            hidden = block.key in (self.state.get("hidden") or [])
             for widget in block.widgets:
                 if not self._alive(widget):
                     continue
                 try:
                     if widget.winfo_manager() != "grid":
                         continue
+                    if hidden:  # a theme change put it back
+                        self.apply_layout()
+                        return
                     info = widget.grid_info()
                     row = int(info.get("row", -1))
                 except (tk.TclError, TypeError, ValueError):
@@ -1089,6 +1339,7 @@ class LayoutEngine:
                 continue
             try:
                 widget.bind("<Configure>", self._on_core_label_configure, add="+")
+                widget.bind("<Map>", self._on_core_label_configure, add="+")
                 self._core_bound.add(key)
             except tk.TclError:
                 pass
@@ -1128,6 +1379,7 @@ class LayoutEngine:
         # Only reposition if the event is for the host itself, not a child widget
         if event.widget != self.host:
             return
+        self._cut_empty_corner()
         # Allow repositioning even during layout if we're not actively placing
         if self._place_job is not None:
             return
@@ -1162,7 +1414,7 @@ class LayoutEngine:
                 if self._is_mapped(widget):
                     strays.append(self._widget_name(widget))
             header = block.chrome.get("header") if block.chrome else None
-            if self._is_mapped(header):
+            if block.kind != "update" and self._is_mapped(header):
                 strays.append("chrome")
         return bool(strays)
 
@@ -1190,9 +1442,15 @@ class LayoutEngine:
         hidden = set(self.state.get("hidden") or [])
         by_key = {b.key: b for b in self.blocks}
         visible = []
+        panel_on = self.panel_on()
         for key in self.state.get("order") or []:
             block = by_key.get(key)
-            if block is None or key in hidden or not block.any_alive():
+            if block is None or not block.any_alive():
+                continue
+            if panel_on and key in FOOTER_KEYS:  # the panel has these lines
+                continue
+            if key in hidden and block.kind != "update":
+                # The Update line stays: the Edit layout button sits on it.
                 continue
             visible.append(block)
         return self._short_to_bottom(visible)
@@ -1273,6 +1531,7 @@ class LayoutEngine:
                 # widget-tree walk and check again on the next tick.
                 self._schedule_content_watch(rebase=False)
                 return
+            self._cut_empty_corner()
             current = self._content_signature()
             if current == self._content_sig:
                 self._content_pending = None
@@ -1388,6 +1647,12 @@ class LayoutEngine:
             if header is not None:
                 self._grid(header, row=row, column=0, columnspan=2, sticky="ew")
                 row += 1
+            if self.panel_on():
+                for widget in block.widgets:
+                    self._forget(widget)
+                self._grid(self.panel.widget, row=row, column=0, columnspan=2, sticky="ew")
+                self.panel.start()
+                return row + 1
             return self._lay_group_rows(block, row, 0, 1)
         if block.kind == "plugin":
             separator, frame = self._plugin_widgets(block)
@@ -1410,6 +1675,19 @@ class LayoutEngine:
                 self._grid(frame, row=row, column=0, columnspan=2, sticky="ew")
                 row += 1
             return row
+        if block.kind == "update":
+            header = self._block_chrome(block)
+            if header is not None:
+                self._grid(header, row=row, column=0, columnspan=2, sticky="ew")
+                row += 1
+            self._update_row = row
+            self._update_home = self._target
+            if block.key in (self.state.get("hidden") or []):
+                for widget in block.widgets:
+                    self._forget(widget)
+            else:
+                self._grid_span_block(block, row=row, column=0, columnspan=2, rowspan=1)
+            return row + 1
         placed = self._grid_span_block(block, row=row, column=0, columnspan=2, rowspan=1)
         return row + 1 if placed else row
 
@@ -1652,10 +1930,13 @@ class LayoutEngine:
         """Character width of the longest add-on title, so headers line up."""
         width = 0
         for block in self.blocks:
-            length = len(block.title) if block.title else 0
+            length = len(self._bar_title(block))
             if length > width:
                 width = length
         return max(width, 10)
+
+    def _bar_title(self, block):
+        return _FOOTER_TITLE if block.kind == "update" else (block.title or "")
 
     def _block_chrome(self, block):
         """The title bar and eyeball hide bar for one block, created once.
@@ -1686,24 +1967,26 @@ class LayoutEngine:
             highlightbackground=colors["border"],
         )
         header.configure(bg=colors["bar"])
-        eye = tk.Label(
-            header,
-            text=EYE,
-            anchor="center",
-            padx=8,
-            pady=1,
-            cursor="hand2",
-            bd=1,
-            relief="raised",
-            bg=colors["eye"],
-            fg=colors["text"],
-            activebackground=colors["border"],
-            activeforeground=colors["text"],
-        )
-        eye.pack(side="right")
+        eye = None
+        if block.kind != "update":  # the Edit layout button must stay reachable
+            eye = tk.Label(
+                header,
+                text=EYE,
+                anchor="center",
+                padx=8,
+                pady=1,
+                cursor="hand2",
+                bd=1,
+                relief="raised",
+                bg=colors["eye"],
+                fg=colors["text"],
+                activebackground=colors["border"],
+                activeforeground=colors["text"],
+            )
+            eye.pack(side="right")
         title = tk.Label(
             header,
-            text="\u2630  " + block.title,
+            text="\u2630  " + self._bar_title(block),
             anchor="w",
             padx=6,
             pady=1,
@@ -1717,7 +2000,8 @@ class LayoutEngine:
             draggable.bind("<ButtonPress-1>", lambda event, b=block: self._drag_begin(b, event))
             draggable.bind("<B1-Motion>", self._drag_motion)
             draggable.bind("<ButtonRelease-1>", self._drag_end)
-        eye.bind("<Button-1>", lambda _event, b=block: self.set_visible(b.key, False))
+        if eye is not None:
+            eye.bind("<Button-1>", lambda _event, b=block: self.set_visible(b.key, False))
         block.chrome = {"header": header, "title": title, "eye": eye}
         return header
 
@@ -1735,14 +2019,14 @@ class LayoutEngine:
         """Drop one add-on onto another: it takes that spot, the rest shift down."""
         if not source_key or not target_key or source_key == target_key:
             return
-        order = list(self.state.get("order") or [])
-        hidden = list(self.state.get("hidden") or [])
+        order, hidden = without_status(
+            self.state.get("order") or [], self.state.get("hidden") or []
+        )
         visible = [key for key in order if key not in set(hidden)]
         if source_key not in visible or target_key not in visible:
             return
-        self.state["order"] = move_visible_key(
-            order, hidden, source_key, visible.index(target_key)
-        )
+        order = move_visible_key(order, hidden, source_key, visible.index(target_key))
+        self._set_order(order)
         self.state["manual_order"] = True
         if self.is_side_by_side():
             self._side_widths = [0, 0]
@@ -1753,16 +2037,23 @@ class LayoutEngine:
         self.apply_layout(force=True)
         self.save()
 
+    def _set_order(self, order):
+        """Store an order made without the Status row, which goes back under Update."""
+        if "status" in (self.state.get("order") or []) and "status" not in order:
+            order = list(order) + ["status"]
+        self.state["order"] = join_footer(order)
+
     def move_block_to_side(self, source_key, to_right):
         """Drop an add-on on the empty part of a side: it goes to the bottom there."""
         if not self.is_side_by_side():
             return
-        self.state["order"], self.state["right"] = append_to_side(
-            list(self.state.get("order") or []),
-            list(self.state.get("hidden") or []),
-            list(self.state.get("right") or []),
-            source_key, to_right,
+        order, hidden = without_status(
+            self.state.get("order") or [], self.state.get("hidden") or []
         )
+        order, self.state["right"] = append_to_side(
+            order, hidden, list(self.state.get("right") or []), source_key, to_right
+        )
+        self._set_order(order)
         self._side_widths = [0, 0]
         self.state["manual_order"] = True
         self.apply_layout(force=True)
@@ -1833,6 +2124,13 @@ class LayoutEngine:
         regions = []
         chrome = block.chrome or {}
         widgets = list(block.widgets) + [chrome.get("header")]
+        if block.kind == "group" and self.panel is not None:
+            widgets.append(self.panel.widget)
+        if block.kind == "update":
+            widgets.append(self._own_frame)
+            for other in self.blocks:
+                if other.key == "status":
+                    widgets.extend(other.widgets)
         for widget in widgets:
             if widget is None or not self._alive(widget):
                 continue
@@ -1881,7 +2179,7 @@ class LayoutEngine:
         title = ""
         for block in self.blocks:
             if block.key == source_key:
-                title = block.title
+                title = self._bar_title(block)
                 break
         root = self.root
         if not self._alive(root):

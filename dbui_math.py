@@ -185,6 +185,28 @@ def move_visible_key(order, hidden, source, target_index):
     return reorder_visible(list(order), list(hidden), visible)
 
 
+def join_footer(order):
+    """Keep the Status row right below the Update row, so the two look like one block."""
+    order = list(order)
+    if all(key in order for key in FOOTER_KEYS):
+        update, status = FOOTER_KEYS
+        order.remove(status)
+        order.insert(order.index(update) + 1, status)
+    return order
+
+
+def without_status(order, hidden):
+    """The order and hidden list used for moves: Update stands for the whole bottom block.
+
+    The Edit layout button sits on the Update line, so that line keeps its place in
+    the window even while the Update button is hidden.
+    """
+    update, status = FOOTER_KEYS
+    if update not in order:
+        return list(order), list(hidden)
+    return [key for key in order if key != status], [key for key in hidden if key != update]
+
+
 def reorder_visible(order, hidden, visible):
     """Apply a new visible ordering while hidden blocks keep their slots.
 
@@ -247,6 +269,12 @@ def clean_state(raw):
         "side_by_side": bool(source.get("side_by_side")),
         # None means the commander never used side by side, so nothing is picked yet.
         "right": string_list(source["right"]) if isinstance(source.get("right"), list) else None,
+        # The enhanced commander panel.
+        "panel": bool(source.get("panel")),
+        "panel_motion": bool(source.get("panel_motion", True)),
+        "panel_white": bool(source.get("panel_white")),
+        "panel_picture": str(source.get("panel_picture") or ""),
+        "panel_carrier": str(source.get("panel_carrier") or ""),
     }
 
 
@@ -271,6 +299,20 @@ def append_to_side(order, hidden, right, source, to_right):
     else:
         order.append(source)
     return order, right
+
+
+def empty_corner(bottoms, height, margin, smallest):
+    """The unused corner under the shorter of two sides.
+
+    bottoms are the lower edges of the left and right content. Returns
+    (number of the shorter side, y where its corner starts), or None when the
+    corner is too small to be worth cutting off.
+    """
+    number = 0 if bottoms[0] < bottoms[1] else 1
+    top = int(bottoms[number]) + int(margin)
+    if int(height) - top < int(smallest):
+        return None
+    return number, top
 
 
 def clean_opacity(value):
