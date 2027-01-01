@@ -14,9 +14,11 @@ from tkinter import font as tkfont
 try:
     from .dbui_settings import choose_picture
     from .dbui_screen import popup_at_pointer, popup_beside, tk_position, work_areas
+    from .dbui_windows import raise_owned_window
 except ImportError:
     from dbui_settings import choose_picture
     from dbui_screen import popup_at_pointer, popup_beside, tk_position, work_areas
+    from dbui_windows import raise_owned_window
 
 TITLE = "Docking Bay UI - Edit layout"
 GAP = 12
@@ -84,8 +86,9 @@ class LayoutEditor:
         if background:
             window.configure(bg=background)
 
-        # Make window appear in taskbar despite overrideredirect
-        window.after(10, lambda: _make_taskbar_visible(window))
+        # Make window appear in taskbar despite overrideredirect.
+        # Changing the Windows style can drop the window behind EDMC, so raise it again after.
+        window.after(10, lambda: self._show_in_taskbar())
 
         bold = tkfont.nametofont("TkDefaultFont").copy()
         bold.configure(weight="bold")
@@ -178,10 +181,22 @@ class LayoutEditor:
             engine.set_editing(True)
 
         self._place_beside()
-        try:
-            window.lift()
-        except tk.TclError:
-            pass
+        self.raise_window()
+
+    def raise_window(self):
+        """Keep the edit window in front of EDMC and any always-on-top overlay."""
+        window = self.window
+        root = getattr(self.engine, "root", None)
+        if window is None or root is None:
+            return
+        raise_owned_window(window, root)
+
+    def _show_in_taskbar(self):
+        window = self.window
+        if window is None:
+            return
+        _make_taskbar_visible(window)
+        self.raise_window()
 
     def refresh_hidden(self):
         """Match the switches and the hidden add-on boxes to the engine state."""
