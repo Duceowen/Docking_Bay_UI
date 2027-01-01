@@ -6,26 +6,31 @@ Keeps the original EDMC layout intact - no window resizing, no flashing.
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 
 try:
     from .dbui_editor import LayoutEditor
     from .dbui_engine import LayoutEngine, plugin_logger
     from .dbui_settings import build_settings
+    from .dbui_updater import check_for_update
     from .dbui_version import __version__ as __version__
 except ImportError:
     from dbui_editor import LayoutEditor
     from dbui_engine import LayoutEngine, plugin_logger
     from dbui_settings import build_settings
+    from dbui_updater import check_for_update
     from dbui_version import __version__ as __version__
 
 ENGINE = None
 EDITOR = None
+PLUGIN_DIR = None
 
 
 def plugin_start3(plugin_dir):
     """Start the plugin - load saved layout."""
-    global ENGINE
+    global ENGINE, PLUGIN_DIR
+    PLUGIN_DIR = os.path.abspath(str(plugin_dir))
     try:
         ENGINE = LayoutEngine(str(plugin_dir))
         ENGINE.load()
@@ -37,13 +42,19 @@ def plugin_start3(plugin_dir):
 
 def plugin_app(parent):
     """Return the Livery button row for EDMC's main window."""
-    if ENGINE is None:
-        return None
+    row = None
+    if ENGINE is not None:
+        try:
+            row = ENGINE.build_app_row(parent, lambda: _open_edit(parent))
+        except Exception:
+            plugin_logger().exception("Docking Bay UI could not build app row")
+            row = None
     try:
-        return ENGINE.build_app_row(parent, lambda: _open_edit(parent))
+        plugin_dir = PLUGIN_DIR or (ENGINE.plugin_dir if ENGINE is not None else os.path.dirname(os.path.abspath(__file__)))
+        check_for_update(parent, __version__, plugin_dir)
     except Exception:
-        plugin_logger().exception("Docking Bay UI could not build app row")
-        return None
+        plugin_logger().debug("Docking Bay UI could not start the update check")
+    return row
 
 
 def _open_edit(parent):

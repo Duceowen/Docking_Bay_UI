@@ -15,6 +15,8 @@ Make the EDMC window yours: drag plugins around, hide the ones you don't need, p
 3. Drag the `Docking_Bay_UI` folder from the zip into it. Updating? Do the same and let it replace the files.
 4. Restart EDMC.
 
+After that, Docking Bay UI offers new versions by itself when EDMC starts. It asks before installing, and your layout and other saved files stay put.
+
 Want everything at once? Get the **[EDMC Megapack](https://github.com/Duceowen/EDMC-Megapack)**: this plugin and four more in one download.
 
 ## Using it
