@@ -53,10 +53,14 @@ def _open_edit(parent):
         window = getattr(EDITOR, "window", None)
         if window is not None:
             try:
-                window.lift()
+                EDITOR.raise_window()
                 return
-            except tk.TclError:
-                pass
+            except (tk.TclError, AttributeError):
+                try:
+                    window.lift()
+                    return
+                except tk.TclError:
+                    pass
         EDITOR = None
     EDITOR = LayoutEditor(ENGINE)
 

@@ -17,12 +17,14 @@ try:
         DEFAULT_DARK_TEXT,
         clean_color,
     )
+    from .dbui_windows import front_dialog_parent
 except ImportError:
     from dbui_math import (
         DEFAULT_DARK_HIGHLIGHT,
         DEFAULT_DARK_TEXT,
         clean_color,
     )
+    from dbui_windows import front_dialog_parent
 
 
 def build_settings(parent, engine):
@@ -191,11 +193,12 @@ def build_settings(parent, engine):
 
 def choose_picture(engine, parent):
     """Let the commander pick the picture for the panel's portrait."""
-    path = filedialog.askopenfilename(
-        parent=parent,
-        title="Portrait picture",
-        filetypes=[("Pictures", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")],
-    )
+    with front_dialog_parent(parent) as owner:
+        path = filedialog.askopenfilename(
+            parent=owner,
+            title="Portrait picture",
+            filetypes=[("Pictures", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")],
+        )
     if path:
         engine.set_panel_option("panel_picture", path)
 
@@ -448,7 +451,8 @@ def _pick_appearance(engine, frame, index: int, color_vars) -> None:
     title = ("Normal text", "Highlighted text")[index]
     parent = _chooser_parent(frame, dialog)
     try:
-        _rgb, chosen = colorchooser.askcolor(color=current or None, parent=parent, title=title)
+        with front_dialog_parent(parent) as owner:
+            _rgb, chosen = colorchooser.askcolor(color=current or None, parent=owner, title=title)
     except tk.TclError:
         return
     if not chosen:
