@@ -7,6 +7,8 @@ import json
 import os
 import sys
 import tempfile
+import time
+import tkinter as tk
 import unittest
 import zipfile
 from unittest import mock
@@ -222,6 +224,43 @@ class InstallTest(unittest.TestCase):
                 dbui_updater.install_zip_bytes(payload, plugin)
             with open(os.path.join(plugin, "load.py"), encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), "old-load\n")
+
+
+class PromptStackingTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.root.geometry("240x120+40+40")
+        self.root.update()
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def _wait_topmost(self, window, wanted):
+        deadline = time.time() + 1
+        while time.time() < deadline and dbui_updater._window_is_topmost(window) != wanted:
+            window.update()
+            time.sleep(0.01)
+        self.assertEqual(dbui_updater._window_is_topmost(window), wanted)
+
+    def test_dialog_parent_is_the_toplevel_and_is_restored(self):
+        frame = tk.Frame(self.root)
+        frame.pack()
+        self.root.update()
+        owner, previous = dbui_updater._front_dialog_parent(frame)
+        self.assertEqual(str(owner), str(self.root))
+        self.assertFalse(previous)
+        self._wait_topmost(self.root, True)
+        dbui_updater._restore_dialog_parent(owner, previous)
+        self._wait_topmost(self.root, False)
+
+    def test_waiting_window_is_transient_and_topmost(self):
+        waiting = tk.Toplevel(self.root)
+        dbui_updater._raise_prompt_window(waiting, self.root)
+        self._wait_topmost(waiting, True)
+        self.assertEqual(str(waiting.transient()), str(self.root))
 
 
 class LiveReleaseTest(unittest.TestCase):

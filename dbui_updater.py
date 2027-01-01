@@ -460,6 +460,99 @@ def _run_in_background(widget, work, done):
         plugin_logger().debug("Docking Bay UI could not schedule the update check")
 
 
+def _toplevel_of(widget):
+    """The window that owns this widget, or the widget itself."""
+    if widget is None:
+        return None
+    try:
+        return widget.winfo_toplevel()
+    except Exception:
+        return widget
+
+
+def _window_is_topmost(window) -> bool:
+    if window is None:
+        return False
+    try:
+        return bool(int(window.attributes("-topmost")))
+    except Exception:
+        return False
+
+
+def _front_dialog_parent(launcher):
+    """Raise the launcher into the topmost band and return it as the dialog parent.
+
+    Tk message boxes follow their owner. If EDMC or another plugin window is
+    always-on-top, a normal owner leaves the confirmation behind that window.
+    The caller must restore the launcher with _restore_dialog_parent().
+    """
+    owner = _toplevel_of(launcher)
+    previous = _window_is_topmost(owner)
+    if owner is not None:
+        try:
+            owner.lift()
+            owner.attributes("-topmost", True)
+            owner.update_idletasks()
+        except Exception:
+            pass
+    return owner if owner is not None else launcher, previous
+
+
+def _restore_dialog_parent(owner, previous):
+    if owner is None:
+        return
+    try:
+        owner.attributes("-topmost", previous)
+        owner.update_idletasks()
+    except Exception:
+        pass
+
+
+def _raise_prompt_window(window, launcher):
+    """Keep the download window in front of EDMC and any always-on-top overlay."""
+    owner = _toplevel_of(launcher)
+    try:
+        if owner is not None and owner.winfo_viewable():
+            window.transient(owner)
+    except Exception:
+        pass
+
+    def _raise(_event=None):
+        try:
+            if not window.winfo_exists():
+                return
+            window.attributes("-topmost", True)
+            window.lift()
+            window.focus_force()
+        except Exception:
+            pass
+
+    try:
+        window.bind("<Map>", _raise, add="+")
+        window.after_idle(_raise)
+        window.after(50, _raise)
+    except Exception:
+        pass
+    _raise()
+    return window
+
+
+def _when_viewable(parent, callback, tries=25):
+    """Wait until EDMC's window is on screen before showing the update prompt."""
+    owner = _toplevel_of(parent)
+    try:
+        ready = owner is not None and owner.winfo_exists() and owner.winfo_viewable()
+    except Exception:
+        ready = False
+    if ready or tries <= 0:
+        callback()
+        return
+    try:
+        parent.after(200, lambda: _when_viewable(parent, callback, tries - 1))
+    except Exception:
+        callback()
+
+
 def _ask_install(parent, update):
     """Show release notes and ask whether to install. False when declined."""
     import tkinter as tk
@@ -471,20 +564,26 @@ def _ask_install(parent, update):
         "If you choose to install it, EDMC will close so the new files can load.\n\n"
         "%s\n\nInstall?"
     ) % (update.version, notes)
+    owner, previous = _front_dialog_parent(parent)
     try:
-        return bool(messagebox.askyesno("Docking Bay UI", message, parent=parent))
+        return bool(messagebox.askyesno("Docking Bay UI", message, parent=owner))
     except tk.TclError:
         return False
+    finally:
+        _restore_dialog_parent(owner, previous)
 
 
 def _show_info(parent, text):
     import tkinter as tk
     from tkinter import messagebox
 
+    owner, previous = _front_dialog_parent(parent)
     try:
-        messagebox.showinfo("Docking Bay UI", text, parent=parent)
+        messagebox.showinfo("Docking Bay UI", text, parent=owner)
     except tk.TclError:
         pass
+    finally:
+        _restore_dialog_parent(owner, previous)
 
 
 def _quit_edmc(parent):
@@ -507,8 +606,7 @@ def _offer(parent, update):
         waiting.title("Docking Bay UI")
         waiting.resizable(False, False)
         tk.Label(waiting, text="Downloading and installing update, please wait…", padx=24, pady=16).pack()
-        waiting.transient(parent.winfo_toplevel())
-        waiting.lift()
+        _raise_prompt_window(waiting, parent)
     except Exception:
         waiting = None
 
@@ -542,10 +640,13 @@ def check_for_update(parent, installed_version, plugin_dir):
             plugin_logger().debug("Docking Bay UI update check failed: %s", error)
             return
         if update:
-            try:
-                _offer(parent, update)
-            except Exception:
-                plugin_logger().exception("Docking Bay UI could not offer the update")
+            def _show():
+                try:
+                    _offer(parent, update)
+                except Exception:
+                    plugin_logger().exception("Docking Bay UI could not offer the update")
+
+            _when_viewable(parent, _show)
 
     try:
         _run_in_background(
