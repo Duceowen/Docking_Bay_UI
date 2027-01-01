@@ -300,7 +300,7 @@ class LiveReleaseTest(unittest.TestCase):
             with open(os.path.join(plugin, "layout.json"), encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), '{"live":true}\n')
             with open(os.path.join(plugin, "dbui_version.py"), encoding="utf-8") as handle:
-                self.assertIn("1.6.0", handle.read())
+                self.assertIn(update.version, handle.read())
 
 
 if __name__ == "__main__":
