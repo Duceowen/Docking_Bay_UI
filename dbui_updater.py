@@ -539,6 +539,11 @@ def _raise_prompt_window(window, launcher):
 
 def _when_viewable(parent, callback, tries=25):
     """Wait until EDMC's window is on screen before showing the update prompt."""
+    try:
+        if parent is None or not parent.winfo_exists():
+            return
+    except Exception:
+        return
     owner = _toplevel_of(parent)
     try:
         ready = owner is not None and owner.winfo_exists() and owner.winfo_viewable()
